@@ -1,0 +1,9 @@
+{
+  "name": "slidev-addon-inline-edit",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "keywords": ["slidev-addon", "slidev"],
+  "dependencies": {"@vue/compiler-dom": "^3.5.0"},
+  "peerDependencies": {"vue": "^3.5.0"}
+}
