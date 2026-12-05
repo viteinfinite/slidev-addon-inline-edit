@@ -4,10 +4,10 @@ Edit text on the slide canvas and drag cards between CSS flex and grid container
 
 ## Add it to a deck
 
-1. From the directory containing the deck’s `package.json`, install the addon from GitHub. This command uses your GitHub SSH credentials.
+1. From the directory containing the deck’s `package.json`, install the addon from GitHub.
 
    ```sh
-   pnpm add 'git+ssh://git@github.com/viteinfinite/slidev-addon-inline-edit.git'
+   pnpm add 'git+https://github.com/viteinfinite/slidev-addon-inline-edit.git'
    ```
 
 2. In `slides.md`, add `inline-edit` to the `addons` list in the **first** frontmatter block. Keep any existing addons and settings.
