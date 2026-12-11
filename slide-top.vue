@@ -68,7 +68,8 @@ function textInput(e) {
     const insertion = draft.lastIndexOf('</', node.end - 1)
     const start = node.text?.start.offset ?? insertion
     const end = node.text?.end.offset ?? insertion
-    draft = draft.slice(0, start) + (node.markdown ? escapeMarkdown(e.target.textContent.trim()) : escapeText(e.target.textContent)) + draft.slice(end)
+    // serialize keeps the <br>s typed with Enter.
+    draft = draft.slice(0, start) + (node.markdown ? escapeMarkdown(e.target.textContent.trim()) : serialize(e.target)) + draft.slice(end)
   }
   clearTimeout(timer)
   timer = setTimeout(() => flush(), Math.max(0, lastSave + 500 - Date.now()))
@@ -97,6 +98,29 @@ function format(host, key) {
   host.normalize()
   host.dispatchEvent(new InputEvent('input', { bubbles: true }))
 }
+// Enter: a <br> in HTML and in Markdown paragraphs. Markdown titles stay on one line.
+const CARET = '\u200b'
+function lineBreak(host) {
+  const node = getNode(host)
+  const selection = getSelection()
+  if (!node || (node.markdown && node.tag !== 'p') || !selection.rangeCount) return
+  const range = selection.getRangeAt(0)
+  if (!host.contains(range.commonAncestorContainer)) return
+  range.deleteContents()
+  const br = document.createElement('br')
+  range.insertNode(br)
+  // A <br> at the very end shows no new line until something follows it: a zero-width placeholder, never saved.
+  let after = br.nextSibling
+  if (!after || (after.nodeType === Node.TEXT_NODE && !after.textContent && !after.nextSibling)) {
+    after = document.createTextNode(CARET)
+    br.after(after)
+  }
+  range.setStart(after.nodeType === Node.TEXT_NODE ? after : br.parentNode, after.nodeType === Node.TEXT_NODE ? 0 : [...br.parentNode.childNodes].indexOf(after))
+  range.collapse(true)
+  selection.removeAllRanges()
+  selection.addRange(range)
+  host.dispatchEvent(new InputEvent('input', { bubbles: true }))
+}
 // Markdown keeps & as typed; < and { would start HTML or a Vue interpolation.
 function escapeMarkdown(value) {
   return value.replaceAll('<', '&lt;').replaceAll('{', '&#123;')
@@ -108,11 +132,12 @@ function escapeText(value) {
 function serialize(el) {
   let out = ''
   for (const child of el.childNodes) {
-    if (child.nodeType === Node.TEXT_NODE) out += escapeText(child.textContent)
+    if (child.nodeType === Node.TEXT_NODE) out += escapeText(child.textContent.replaceAll(CARET, ''))
     else if (child.nodeType === Node.ELEMENT_NODE) {
       const n = child.matches(marker) ? getNode(child) : null
       // Tags added with Cmd+B / Cmd+I have no marker yet.
-      if (!n) out += FORMAT.includes(child.localName) ? `<${child.localName}>${serialize(child)}</${child.localName}>` : serialize(child)
+      if (!n && child.localName === 'br') out += '<br>'
+      else if (!n) out += FORMAT.includes(child.localName) ? `<${child.localName}>${serialize(child)}</${child.localName}>` : serialize(child)
       else if (n.open === undefined) throw Error('Not authored HTML')
       else if (['br', 'wbr', 'img'].includes(n.tag)) out += n.open
       else out += n.open + serialize(child) + `</${n.tag}>`
@@ -124,7 +149,8 @@ function serialize(el) {
 function serializeMarkdown(el) {
   let out = ''
   for (const child of el.childNodes) {
-    if (child.nodeType === Node.TEXT_NODE) out += escapeMarkdown(child.textContent.replaceAll('\n', ' '))
+    if (child.nodeType === Node.TEXT_NODE) out += escapeMarkdown(child.textContent.replaceAll(CARET, '').replaceAll('\n', ' '))
+    else if (child.localName === 'br') out += '<br>'
     else if (child.nodeType === Node.ELEMENT_NODE) {
       const inner = serializeMarkdown(child)
       if (!inner) continue
@@ -349,7 +375,10 @@ onMounted(() => {
   on('input', textInput)
   on('compositionend', textInput)
   on('beforeinput', e => {
-    if (e.target.isContentEditable && ['insertParagraph', 'insertLineBreak'].includes(e.inputType)) e.preventDefault()
+    if (e.target.isContentEditable && ['insertParagraph', 'insertLineBreak'].includes(e.inputType)) {
+      e.preventDefault()
+      lineBreak(e.target)
+    }
   })
   observer = new MutationObserver(prepareBlocks)
   if (sessionStorage.getItem('inline-edit:' + url)) toggle()

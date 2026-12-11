@@ -36,6 +36,8 @@ export function elements(source) {
     }
     if (node.tagType !== 0 || ['pre', 'code', 'script', 'style'].includes(node.tag))
       return
+    // A bare <br> is not indexed: adding one with Enter must not renumber the markers.
+    if (node.tag === 'br' && !node.props.length) return
     const text = node.children.length === 1 && node.children[0].type === 2 ? node.children[0].loc : null
     const start = node.loc.start.offset, end = node.loc.end.offset
     const first = node.children[0], last = node.children.at(-1)
@@ -106,6 +108,8 @@ export function markdownToHtml(text) {
 // blank line before them closes it.
 const notParagraph = /^(#|>|[-+*] |\d+[.)] |\||<|:::|---|===|\s{4})/
 const unsupported = /[[\]<>{}\\|~$_]/
+// Line breaks typed with Enter.
+const BR = /<br\s*\/?>/g
 export function paragraphs(source) {
   const found = []
   const all = lines(source)
@@ -113,7 +117,7 @@ export function paragraphs(source) {
     if (!entry) return
     const text = entry.line.trim()
     const blank = l => l === undefined || (l && !l.line.trim())
-    if (!text || notParagraph.test(entry.line) || unsupported.test(text)) return
+    if (!text || notParagraph.test(entry.line) || unsupported.test(text.replace(BR, ''))) return
     if (!blank(all[i - 1]) || !blank(all[i + 1]) || markdownToHtml(text) === null) return
     const start = entry.start + entry.line.indexOf(text)
     found.push({ tag: 'p', start, end: start + text.length, markdown: true, inner: { start, end: start + text.length } })
