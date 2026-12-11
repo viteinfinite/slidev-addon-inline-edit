@@ -92,7 +92,7 @@ export function markdownToHtml(text) {
 // markdownToHtml. Markdown renders them even inside an HTML block, since the
 // blank line before them closes it.
 const notParagraph = /^(#|>|[-+*] |\d+[.)] |\||<|:::|---|===|\s{4})/
-const unsupported = /[[\]<>{}&\\|~$_]/
+const unsupported = /[[\]<>{}\\|~$_]/
 export function paragraphs(source) {
   const found = []
   const all = lines(source)
@@ -111,7 +111,7 @@ export function paragraphs(source) {
 // ATX headings (`## Title`) whose text has no Markdown or HTML syntax, outside
 // code fences and HTML comments. `markdown: true` tells the transformer to
 // render them as HTML headings so they can carry a marker in development.
-const plainHeading = /^(#{1,6})[ \t]+([^*_`[\]<>{}&\\|~$]+?)[ \t]*$/
+const plainHeading = /^(#{1,6})[ \t]+([^*_`[\]<>{}\\|~$]+?)[ \t]*$/
 export function headings(source) {
   const found = []
   let offset = 0, fence = null, comment = false

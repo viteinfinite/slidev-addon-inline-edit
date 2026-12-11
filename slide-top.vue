@@ -60,7 +60,7 @@ function textInput(e) {
     const insertion = draft.lastIndexOf('</', node.end - 1)
     const start = node.text?.start.offset ?? insertion
     const end = node.text?.end.offset ?? insertion
-    draft = draft.slice(0, start) + escapeText(e.target.textContent) + draft.slice(end)
+    draft = draft.slice(0, start) + (node.markdown ? escapeMarkdown(e.target.textContent.trim()) : escapeText(e.target.textContent)) + draft.slice(end)
   }
   clearTimeout(timer)
   timer = setTimeout(() => flush(), Math.max(0, lastSave + 500 - Date.now()))
@@ -89,6 +89,10 @@ function format(host, key) {
   host.normalize()
   host.dispatchEvent(new InputEvent('input', { bubbles: true }))
 }
+// Markdown keeps & as typed; < and { would start HTML or a Vue interpolation.
+function escapeMarkdown(value) {
+  return value.replaceAll('<', '&lt;').replaceAll('{', '&#123;')
+}
 function escapeText(value) {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('{', '&#123;')
 }
@@ -112,7 +116,7 @@ function serialize(el) {
 function serializeMarkdown(el) {
   let out = ''
   for (const child of el.childNodes) {
-    if (child.nodeType === Node.TEXT_NODE) out += child.textContent.replaceAll('\n', ' ')
+    if (child.nodeType === Node.TEXT_NODE) out += escapeMarkdown(child.textContent.replaceAll('\n', ' '))
     else if (child.nodeType === Node.ELEMENT_NODE) {
       const inner = serializeMarkdown(child)
       if (!inner) continue
