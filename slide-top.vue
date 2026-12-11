@@ -17,8 +17,16 @@ let slideNo
 const marker = '[data-inline-node]'
 const getNode = el => elements(draft)[Number(el.dataset.inlineNode)]
 const isLayout = el => /^(inline-)?(flex|grid)$/.test(getComputedStyle(el).display)
-const card = el => el.closest('div[data-inline-node]')
-const eligible = el => el && el.parentElement?.matches(marker) && isLayout(el.parentElement)
+// Blocks: authored <div>s and components (<Card>), which render their own root element.
+const isBlock = (el, nodes = elements(draft)) => el.localName === 'div' || Boolean(nodes[el.dataset.inlineNode]?.component)
+function card(el) {
+  el = el?.closest(marker)
+  while (el && !isBlock(el)) el = el.parentElement?.closest(marker)
+  return el
+}
+// A flex or grid box authored in the slide, or one from the layout (outside any authored element).
+const isContainer = el => Boolean(el && root.contains(el) && el !== root && isLayout(el) && (el.matches(marker) || !el.parentElement?.closest(marker)))
+const eligible = (el, nodes) => Boolean(el?.matches?.(marker) && isBlock(el, nodes) && isContainer(el.parentElement))
 
 async function save(structural = false) {
   clearTimeout(timer)
@@ -201,13 +209,13 @@ function clearTarget() {
   dropBox = dropEdge = null
 }
 function dropTarget(e) {
-  const hit = e.target.closest(marker)
+  const hit = e.target.closest(marker) ?? (isContainer(e.target) ? e.target : null)
   if (!dragged || !hit || dragged.contains(hit)) return
   let box = hit
-  while (box && !isLayout(box)) box = box.parentElement.closest(marker)
+  while (box && !isContainer(box)) box = box.parentElement
   if (!box || dragged.contains(box)) return
   let child = hit
-  while (child !== box && child.parentElement !== box) child = child.parentElement.closest(marker)
+  while (child && child !== box && child.parentElement !== box) child = child.parentElement.closest(marker)
   if (!child || child === box) return { box }
   const rect = child.getBoundingClientRect()
   const style = getComputedStyle(box)
@@ -229,13 +237,32 @@ async function removeOrMove(target) {
   if (!eligible(el)) return
   const n = getNode(el)
   if (!n) return
-  let next = draft.slice(0, n.start) + draft.slice(n.end)
+  const block = draft.slice(n.start, n.end)
+  // A block on its own line takes the blank lines after it along, so no gap is left behind.
+  let end = n.end
+  if (n.start === 0 || draft[n.start - 1] === '\n') end += draft.slice(n.end).match(/^\s*\n/)?.[0].length ?? 0
+  let next = draft.slice(0, n.start) + draft.slice(end)
   if (target) {
-    const box = getNode(target.box)
-    let pos = target.child ? getNode(target.child)[target.after ? 'end' : 'start'] : draft.lastIndexOf('</', box.end - 1)
-    if (pos >= n.start && pos <= n.end) return
-    if (pos >= n.end) pos -= n.end - n.start
-    next = next.slice(0, pos) + draft.slice(n.start, n.end) + next.slice(pos)
+    let pos, text
+    if (target.child) {
+      const child = getNode(target.child)
+      pos = child[target.after ? 'end' : 'start']
+      text = target.after ? '\n\n' + block : block + '\n\n'
+    }
+    else if (target.box.matches(marker)) {
+      pos = draft.lastIndexOf('</', getNode(target.box).end - 1)
+      text = '\n\n' + block + '\n\n'
+    }
+    else {
+      // A layout's box has no source: drop after its last authored child.
+      const last = [...target.box.children].filter(c => c.matches(marker)).at(-1)
+      if (!last) return
+      pos = getNode(last).end
+      text = '\n\n' + block
+    }
+    if (pos >= n.start && pos <= end) return
+    if (pos > end) pos -= end - n.start
+    next = next.slice(0, pos) + text + next.slice(pos)
   }
   draft = next
   endDrag()
@@ -246,7 +273,7 @@ function prepareBlocks() {
   const nodes = elements(draft)
   for (const el of root.querySelectorAll(marker)) {
     el.toggleAttribute('data-inline-text-leaf', Boolean(canEditText(el, nodes[el.dataset.inlineNode])))
-    if (el.localName === 'div' && eligible(el) && !el.hasAttribute('data-inline-block')) {
+    if (eligible(el, nodes) && !el.hasAttribute('data-inline-block')) {
       el.dataset.inlineBlock = el.getAttribute('draggable') ?? ''
       el.draggable = true
     }
@@ -281,7 +308,8 @@ async function toggle() {
   draft = saved = info.source.contentRaw
   const nodes = elements(draft)
   const mounted = [...root.querySelectorAll(marker)]
-  const wrong = mounted.find(el => nodes[el.dataset.inlineNode]?.tag !== el.localName)
+  // A component's root element has its own tag name.
+  const wrong = mounted.find(el => { const n = nodes[el.dataset.inlineNode]; return !n || (!n.component && n.tag !== el.localName) })
   if (!mounted.length || wrong) {
     // A mismatch means the page and the editor disagree on the source (stale page or cache).
     status.value = wrong

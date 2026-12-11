@@ -1,8 +1,9 @@
 import { parse } from '@vue/compiler-dom'
 
-// Index authored native HTML and plain-text Markdown headings. Vue component
-// internals and other Markdown have different ownership and cannot be inferred
-// from the rendered DOM.
+// Index authored native HTML, components used in the slide (as whole blocks) and
+// plain-text Markdown headings and paragraphs. Component internals and other
+// Markdown have different ownership and cannot be inferred from the rendered DOM.
+const BUILTIN = /^(v-|V[A-Z]|Transition|TransitionGroup|KeepAlive|Teleport|Suspense|component$|slot$|RenderWhen|ClientOnly)/
 const VOID = new Set(['br', 'wbr', 'img'])
 const INLINE = new Set(['a', 'abbr', 'b', 'bdi', 'bdo', 'br', 'cite', 'data', 'del', 'dfn', 'em', 'i', 'ins', 'kbd', 'mark', 'q', 's', 'samp', 'small', 'span', 'strong', 'sub', 'sup', 'time', 'u', 'var', 'wbr'])
 // Text, or an inline native element (no v-for / v-html / v-text) holding only text and inline elements.
@@ -16,12 +17,24 @@ function inlineChild(node) {
 export function elements(source) {
   const result = []
   function visit(node) {
-    if (node.type !== 1 || node.tagType !== 0 || ['pre', 'code', 'script', 'style'].includes(node.tag))
-      return
+    if (node.type !== 1) return
+    // <template v-slot> and the like render no element: index what they hold.
+    if (node.tagType === 3) { node.children.forEach(visit); return }
     // v-for repeats one source element, and v-html / v-text replace its children:
     // the DOM no longer maps to the source. Other directives (v-click, :class, @click)
     // leave the authored element and its text in place.
     if (node.props.some(prop => prop.type === 7 && ['for', 'html', 'text'].includes(prop.name)))
+      return
+    // A component (<Card>) carries the marker on its root element through attribute
+    // fallthrough, so it can be moved or deleted as a block. Its slot content is authored here.
+    // Built-ins (<v-click>, <Transition>) render no element of their own.
+    if (node.tagType === 1) {
+      if (!BUILTIN.test(node.tag))
+        result.push({ tag: node.tag, start: node.loc.start.offset, end: node.loc.end.offset, text: null, inner: null, component: true })
+      node.children.forEach(visit)
+      return
+    }
+    if (node.tagType !== 0 || ['pre', 'code', 'script', 'style'].includes(node.tag))
       return
     const text = node.children.length === 1 && node.children[0].type === 2 ? node.children[0].loc : null
     const start = node.loc.start.offset, end = node.loc.end.offset
@@ -44,7 +57,7 @@ export function elements(source) {
     return []
   }
   // A heading inside native HTML is not Markdown, so only headings outside it count.
-  const html = result.slice()
+  const html = result.filter(el => !el.component)
   const outside = h => !html.some(el => h.start > el.start && h.start < el.end)
   return result.concat(headings(source).filter(outside), paragraphs(source)).sort((a, b) => a.start - b.start)
 }
