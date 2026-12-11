@@ -19,7 +19,7 @@ Edit text on the slide canvas and drag cards between CSS flex and grid container
    ---
    ```
 
-3. Restart the deck’s development server with `pnpm exec slidev slides.md`. Open the local URL it prints and click **Edit slide** in the upper-right corner of the slide canvas. The editor appears in development mode only.
+3. Restart the deck’s development server with `pnpm exec slidev slides.md`. Open the local URL it prints and click the pencil (**Edit slide**) in the bottom navigation bar; the check mark finishes editing. The editor appears in development mode only.
 
 ## Try it
 
@@ -42,10 +42,10 @@ Paste this into the body of a slide. The addon detects literal HTML and the cont
 
 - **Edit text.** Click a word to place the caret and type. Saves are throttled to 500 ms while typing, and leaving the field flushes the latest edit.
 - **Move a block.** Grab the border of “Sketch the layout” and drag it to “In progress.” A blue line marks the insertion edge when hovering over a sibling. Drop in the container’s open space to append.
-- **Delete a block.** Click its border to select it, then press Delete or choose **Delete selected block**.
+- **Delete a block.** Click its border to select it, then press Delete or click the bin in the navigation bar.
 
 ## What can be edited?
 
-Text editing supports literal text inside authored HTML elements. Block movement and deletion support authored `div` elements directly inside authored flex or grid containers. The editor skips Vue component internals, interpolations, plain Markdown text, and frontmatter titles.
+Text editing supports text inside authored HTML elements, including text mixed with inline tags (`puis <b>un mois</b> dans`), plain-text Markdown headings (`## Title`), and one-line Markdown paragraphs between blank lines that use only `**strong**`, `*em*` and `` `code` ``. In those, Cmd+B / Cmd+I (Ctrl on Windows) add or remove bold and italic: `<b>` / `<i>` in HTML, `**` / `*` in Markdown. Elements with `v-click` and other directives are editable, except `v-for`, `v-html` and `v-text`; while editing, all click steps are shown. Block movement and deletion support authored `div` elements directly inside authored flex or grid containers. The editor skips Vue component internals, interpolations, plain Markdown text, and frontmatter titles.
 
 Use one editor per slide at a time. Slidev’s development endpoint writes the entire slide body, so concurrent edits can overwrite each other.

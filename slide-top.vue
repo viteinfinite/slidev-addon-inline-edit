@@ -1,6 +1,8 @@
 <script setup>
-import { onMounted, onBeforeUnmount, ref } from 'vue'
+import { computed, onMounted, onBeforeUnmount, reactive, ref } from 'vue'
+import { useSlideContext } from '@slidev/client'
 import { elements } from './source.js'
+import { editors } from './state.js'
 
 const panel = ref(null)
 const editing = ref(false)
@@ -8,6 +10,10 @@ const selected = ref(null)
 const status = ref('')
 let root, url, draft, saved, timer, pending, lastSave = 0, dragged
 const listeners = new AbortController()
+const { $renderContext } = useSlideContext()
+// The navigation bar's buttons (custom-nav-controls.vue) drive this editor.
+const api = reactive({ editing, status, selected: computed(() => Boolean(selected.value)), toggle: () => toggle(), remove: () => removeOrMove() })
+let slideNo
 const marker = '[data-inline-node]'
 const getNode = el => elements(draft)[Number(el.dataset.inlineNode)]
 const isLayout = el => /^(inline-)?(flex|grid)$/.test(getComputedStyle(el).display)
@@ -38,14 +44,82 @@ function textInput(e) {
   if (!e.target.isContentEditable || e.isComposing) return
   const node = getNode(e.target)
   if (!node) return
-  // Clearing a text leaf removes its text node from the next parse.
-  const insertion = draft.lastIndexOf('</', node.end - 1)
-  const start = node.text?.start.offset ?? insertion
-  const end = node.text?.end.offset ?? insertion
-  const value = e.target.textContent.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('{', '&#123;')
-  draft = draft.slice(0, start) + value + draft.slice(end)
+  if (node.inner) {
+    let value
+    // Markdown: no spaces around the line, or it would change meaning (indented code) or leave trailing blanks.
+    try { value = node.markdown ? serializeMarkdown(e.target).trim() : serialize(e.target) }
+    catch { status.value = 'Cannot save this text'; return }
+    const next = draft.slice(0, node.inner.start) + value + draft.slice(node.inner.end)
+    const structural = elements(next).length !== elements(draft).length
+    draft = next
+    // An inline tag was emptied and dropped: markers are renumbered, so re-render the slide.
+    if (structural) { e.target.blur(); flush(true); return }
+  }
+  else {
+    // Clearing a text leaf removes its text node from the next parse.
+    const insertion = draft.lastIndexOf('</', node.end - 1)
+    const start = node.text?.start.offset ?? insertion
+    const end = node.text?.end.offset ?? insertion
+    draft = draft.slice(0, start) + escapeText(e.target.textContent) + draft.slice(end)
+  }
   clearTimeout(timer)
   timer = setTimeout(() => flush(), Math.max(0, lastSave + 500 - Date.now()))
+}
+const FORMAT = ['b', 'strong', 'i', 'em']
+const INLINE_TAGS = ['a', 'abbr', 'b', 'bdi', 'bdo', 'br', 'cite', 'code', 'data', 'del', 'dfn', 'em', 'i', 'ins', 'kbd', 'mark', 'q', 's', 'samp', 'small', 'span', 'strong', 'sub', 'sup', 'time', 'u', 'var', 'wbr']
+// Cmd+B / Cmd+I: unwrap the bold (italic) tag around the selection, or wrap the selection in one.
+function format(host, key) {
+  const node = getNode(host)
+  const selection = getSelection()
+  if (!node?.inner || !selection.rangeCount) return
+  const range = selection.getRangeAt(0)
+  if (!host.contains(range.commonAncestorContainer)) return
+  const tags = key === 'b' ? ['b', 'strong'] : ['i', 'em']
+  let el = range.commonAncestorContainer
+  if (el.nodeType !== Node.ELEMENT_NODE) el = el.parentElement
+  const existing = el.closest(tags.join(','))
+  if (existing && existing !== host && host.contains(existing)) existing.replaceWith(...existing.childNodes)
+  else if (!range.collapsed) {
+    const wrap = document.createElement(node.markdown ? (key === 'b' ? 'strong' : 'em') : key)
+    wrap.append(range.extractContents())
+    range.insertNode(wrap)
+    selection.selectAllChildren(wrap)
+  }
+  else return
+  host.normalize()
+  host.dispatchEvent(new InputEvent('input', { bubbles: true }))
+}
+function escapeText(value) {
+  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('{', '&#123;')
+}
+// Text mixed with inline tags, written back with each tag's authored opening tag.
+function serialize(el) {
+  let out = ''
+  for (const child of el.childNodes) {
+    if (child.nodeType === Node.TEXT_NODE) out += escapeText(child.textContent)
+    else if (child.nodeType === Node.ELEMENT_NODE) {
+      const n = child.matches(marker) ? getNode(child) : null
+      // Tags added with Cmd+B / Cmd+I have no marker yet.
+      if (!n) out += FORMAT.includes(child.localName) ? `<${child.localName}>${serialize(child)}</${child.localName}>` : serialize(child)
+      else if (n.open === undefined) throw Error('Not authored HTML')
+      else if (['br', 'wbr', 'img'].includes(n.tag)) out += n.open
+      else out += n.open + serialize(child) + `</${n.tag}>`
+    }
+  }
+  return out
+}
+// A Markdown paragraph, written back as Markdown (**strong**, *em*, `code`).
+function serializeMarkdown(el) {
+  let out = ''
+  for (const child of el.childNodes) {
+    if (child.nodeType === Node.TEXT_NODE) out += child.textContent.replaceAll('\n', ' ')
+    else if (child.nodeType === Node.ELEMENT_NODE) {
+      const inner = serializeMarkdown(child)
+      if (!inner) continue
+      out += { strong: `**${inner}**`, b: `**${inner}**`, em: `*${inner}*`, i: `*${inner}*`, code: `\`${inner}\`` }[child.localName] ?? inner
+    }
+  }
+  return out
 }
 function blockAt(el) {
   let block = card(el)
@@ -65,7 +139,15 @@ function endText() {
   flush()
 }
 function canEditText(el, node) {
-  return node && !el.children.length && (node.text || (/^(span|p|li|h[1-6])$/.test(el.localName) && !el.textContent))
+  if (!node) return false
+  // The rendered element must hold only text and inline tags, as its source does.
+  if (node.inner) return [...el.children].every(child => INLINE_TAGS.includes(child.localName))
+  return !el.children.length && (node.text || (/^(span|p|li|h[1-6])$/.test(el.localName) && !el.textContent))
+}
+// Inside mixed text, edit the whole run (`puis <b>un mois</b> dans`), not only the tag clicked.
+function textHost(el) {
+  while (el.parentElement?.matches(marker) && canEditText(el.parentElement, getNode(el.parentElement)) && getNode(el.parentElement).inner) el = el.parentElement
+  return el
 }
 let hoverElement, hoverKind
 function setHover(el, kind) {
@@ -75,9 +157,11 @@ function setHover(el, kind) {
   hoverKind = kind
   if (el) el.dataset.inlineHover = kind
 }
+// The editable text under the pointer: clicking a <strong> in a Markdown paragraph edits the paragraph.
+const leafAt = el => el.closest?.('[data-inline-text-leaf]')
 function hitsText(e) {
-  const el = e.target
-  if (!el.hasAttribute('data-inline-text-leaf')) return false
+  const el = leafAt(e.target)
+  if (!el) return false
   if (!el.textContent) return true
   const range = document.createRange()
   range.selectNodeContents(el)
@@ -93,10 +177,11 @@ function atBlockEdge(e) {
 }
 function updateHover(e) {
   if (atBlockEdge(e)) return setHover(e.target, 'edge')
-  if (hitsText(e)) return setHover(e.target, 'text')
+  if (hitsText(e)) return setHover(leafAt(e.target), 'text')
   setHover(null)
 }
 function editText(el) {
+  if (el.matches(marker)) el = textHost(el)
   if (el.isContentEditable || !el.matches(marker) || !canEditText(el, getNode(el))) return
   endText()
   const block = blockAt(el)
@@ -169,6 +254,7 @@ function disable() {
   setHover(null)
   for (const el of root.querySelectorAll('[data-inline-text-leaf]')) el.removeAttribute('data-inline-text-leaf')
   editing.value = false
+  root.removeAttribute('data-inline-editing')
   sessionStorage.removeItem('inline-edit:' + url)
   endText()
   endDrag()
@@ -191,20 +277,29 @@ async function toggle() {
   draft = saved = info.source.contentRaw
   const nodes = elements(draft)
   const mounted = [...root.querySelectorAll(marker)]
-  if (!mounted.length || mounted.some(el => nodes[el.dataset.inlineNode]?.tag !== el.localName)) {
-    status.value = 'No matching authored HTML on this slide'
+  const wrong = mounted.find(el => nodes[el.dataset.inlineNode]?.tag !== el.localName)
+  if (!mounted.length || wrong) {
+    // A mismatch means the page and the editor disagree on the source (stale page or cache).
+    status.value = wrong
+      ? `Page out of date (#${wrong.dataset.inlineNode}: ${wrong.localName} vs ${nodes[wrong.dataset.inlineNode]?.tag ?? 'none'}): reload`
+      : 'No matching authored HTML on this slide'
     return
   }
   prepareBlocks()
   observer.observe(root, { subtree: true, childList: true })
   sessionStorage.setItem('inline-edit:' + url, '1')
   status.value = ''
+  root.setAttribute('data-inline-editing', '')
   editing.value = true
 }
 onMounted(() => {
   if (!panel.value) return
   root = panel.value.closest('[data-slidev-no]')
   url = '/__slidev/slides/' + root.dataset.slidevNo + '.json'
+  slideNo = Number(root.dataset.slidevNo)
+  // Presenter previews and overviews also mount slides: only the main view edits.
+  if ($renderContext.value !== 'slide') return
+  editors[slideNo] = api
   function on(type, fn) {
     root.addEventListener(type, e => { if (editing.value) fn(e) }, { signal: listeners.signal })
   }
@@ -217,7 +312,7 @@ onMounted(() => {
       // Blur on press, so hovering preserves the caret and native drag can start immediately.
       root.querySelector('[data-inline-text]')?.blur()
     }
-    else if (hitsText(e)) editText(e.target)
+    else if (hitsText(e)) editText(leafAt(e.target))
   })
   on('input', textInput)
   on('compositionend', textInput)
@@ -236,6 +331,10 @@ onMounted(() => {
     if (e.target.isContentEditable) {
       e.stopPropagation()
       if (e.key === 'Escape') e.target.blur()
+      else if ((e.metaKey || e.ctrlKey) && !e.altKey && ['b', 'i'].includes(e.key.toLowerCase())) {
+        e.preventDefault()
+        format(e.target, e.key.toLowerCase())
+      }
     }
     else if (selected.value && ['Backspace', 'Delete'].includes(e.key)) {
       e.preventDefault()
@@ -277,21 +376,15 @@ onMounted(() => {
     endDrag()
   })
 })
-onBeforeUnmount(() => { observer?.disconnect(); listeners.abort(); if (editing.value) flush() })
+onBeforeUnmount(() => { if (editors[slideNo] === api) delete editors[slideNo]; observer?.disconnect(); listeners.abort(); if (editing.value) flush() })
 const dev = import.meta.env.DEV
 </script>
 <template>
-  <div v-if="dev" ref="panel" tabindex="-1" class="inline-panel" @click.stop>
-    <button @click="toggle">{{ editing ? 'Finish editing' : 'Edit slide' }}</button>
-    <template v-if="selected">
-      <button @click="removeOrMove()">Delete selected block</button>
-    </template>
-    <small role="status">{{ status }}</small>
-  </div>
+  <!-- Focus target only: the buttons live in the navigation bar -->
+  <div v-if="dev" ref="panel" tabindex="-1" class="inline-panel" />
 </template>
 <style>
-.inline-panel { position:absolute; top:8px; right:8px; z-index:100; display:flex; gap:6px; align-items:center; font:16px sans-serif; color:#152033; background:white }
-.inline-panel button { border:1px solid #939aa5; padding:4px 10px; cursor:pointer }
+.inline-panel { position:absolute; width:0; height:0; overflow:hidden }
 [data-inline-text] { user-select:text }
 [data-inline-text]:focus { outline:2px solid #3980db }
 [data-inline-block] { cursor:default }
@@ -305,4 +398,6 @@ const dev = import.meta.env.DEV
 [data-inline-edge="left"] { box-shadow:inset 4px 0 #3377ef !important }
 [data-inline-edge="right"] { box-shadow:inset -4px 0 #3377ef !important }
 .inline-panel:focus { outline:none }
+/* While editing, show content that v-click / v-after would hide at the current click */
+[data-inline-editing] .slidev-vclick-hidden { opacity:1 !important; pointer-events:auto !important; user-select:auto !important; translate:none !important; transform:none !important; filter:none !important }
 </style>
