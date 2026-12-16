@@ -1,19 +1,30 @@
 <script setup>
 import { computed, onMounted, onBeforeUnmount, reactive, ref } from 'vue'
-import { useSlideContext } from '@slidev/client'
+import { useNav, useSlideContext } from '@slidev/client'
 import { elements } from './source.js'
 import { editors } from './state.js'
+import { matchKey, texts, typedValue } from './frontmatter.js'
+import { closeStep, historyFor, record, syncHistory, travel } from './history.js'
 
 const panel = ref(null)
 const editing = ref(false)
 const selected = ref(null)
 const status = ref('')
-let root, url, draft, saved, timer, pending, lastSave = 0, dragged
+// `draft` is the slide's body; `front` holds its frontmatter texts.
+let root, url, draft, saved, front = {}, savedFront = {}, timer, pending, lastSave = 0, dragged
 const listeners = new AbortController()
 const { $renderContext } = useSlideContext()
+const { currentSlideNo } = useNav()
 // The navigation bar's buttons (custom-nav-controls.vue) drive this editor.
-const api = reactive({ editing, status, selected: computed(() => Boolean(selected.value)), toggle: () => toggle(), remove: () => removeOrMove() })
-let slideNo
+const api = reactive({ editing, status, selected: computed(() => Boolean(selected.value)), toggle: () => toggle(), remove: () => removeOrMove(), restore: redo => restore(redo) })
+let slideNo, history
+// The field being edited, as it was before the next input.
+let fieldHtml, fieldCaret
+// Elements showing a frontmatter text -> { key, before, after }.
+const frontFields = new Map()
+const state = (body = draft, values = front) => JSON.stringify({ body: body.trim(), front: values })
+const dirty = () => draft !== saved || JSON.stringify(front) !== JSON.stringify(savedFront)
+let mutations = 0
 const marker = '[data-inline-node]'
 const getNode = el => elements(draft)[Number(el.dataset.inlineNode)]
 const isLayout = el => /^(inline-)?(flex|grid)$/.test(getComputedStyle(el).display)
@@ -31,16 +42,23 @@ const eligible = (el, nodes) => Boolean(el?.matches?.(marker) && isBlock(el, nod
 async function save(structural = false) {
   clearTimeout(timer)
   while (pending) await pending
-  if (draft === saved) return
+  if (!dirty()) return
   const body = draft
+  const values = { ...front }
+  const changed = Object.fromEntries(Object.entries(values).filter(([key, value]) => value !== savedFront[key]))
   lastSave = Date.now()
   pending = (async () => {
     const response = await fetch(url, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: body || '\n', skipHmr: !structural }),
+      body: JSON.stringify({
+        ...(body !== saved && { content: body || '\n' }),
+        ...(Object.keys(changed).length && { frontmatter: changed }),
+        skipHmr: !structural,
+      }),
     })
     if (!response.ok) throw Error('Save failed')
     saved = body
+    savedFront = values
   })()
   try { await pending }
   finally { pending = null }
@@ -50,6 +68,15 @@ function flush(structural = false) {
 }
 function textInput(e) {
   if (!e.target.isContentEditable || e.isComposing) return
+  if (frontFields.has(e.target)) {
+    const field = frontFields.get(e.target)
+    const next = { ...front, [field.key]: typedValue(e.target.textContent, field) }
+    recordText(e.target, state(draft, next))
+    front = next
+    clearTimeout(timer)
+    timer = setTimeout(() => flush(), Math.max(0, lastSave + 500 - Date.now()))
+    return
+  }
   const node = getNode(e.target)
   if (!node) return
   if (node.inner) {
@@ -59,6 +86,7 @@ function textInput(e) {
     catch { status.value = 'Cannot save this text'; return }
     const next = draft.slice(0, node.inner.start) + value + draft.slice(node.inner.end)
     const structural = elements(next).length !== elements(draft).length
+    recordText(e.target, state(next), structural)
     draft = next
     // An inline tag was emptied and dropped: markers are renumbered, so re-render the slide.
     if (structural) { e.target.blur(); flush(true); return }
@@ -69,10 +97,99 @@ function textInput(e) {
     const start = node.text?.start.offset ?? insertion
     const end = node.text?.end.offset ?? insertion
     // serialize keeps the <br>s typed with Enter.
-    draft = draft.slice(0, start) + (node.markdown ? escapeMarkdown(e.target.textContent.trim()) : serialize(e.target)) + draft.slice(end)
+    const next = draft.slice(0, start) + (node.markdown ? escapeMarkdown(e.target.textContent.trim()) : serialize(e.target)) + draft.slice(end)
+    recordText(e.target, state(next))
+    draft = next
   }
   clearTimeout(timer)
   timer = setTimeout(() => flush(), Math.max(0, lastSave + 500 - Date.now()))
+}
+function recordText(host, after, structural = false) {
+  const field = { index: frontFields.get(host)?.key ?? host.dataset.inlineNode, front: frontFields.has(host), htmlBefore: fieldHtml, caretBefore: fieldCaret, htmlAfter: host.innerHTML, caretAfter: caretOffset(host) }
+  record(history, { before: state(), after, field: structural ? null : field })
+  fieldHtml = field.htmlAfter
+  fieldCaret = field.caretAfter
+}
+// Caret position in characters from the start of the field; a <br> counts as one.
+function caretOffset(host) {
+  const selection = getSelection()
+  if (!selection.rangeCount || !host.contains(selection.getRangeAt(0).endContainer)) return null
+  const range = selection.getRangeAt(0).cloneRange()
+  range.setStart(host, 0)
+  const before = range.cloneContents()
+  return before.textContent.length + before.querySelectorAll('br').length
+}
+function placeCaret(host, offset) {
+  const range = document.createRange()
+  range.selectNodeContents(host)
+  range.collapse(false)
+  const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT)
+  let left = offset ?? Infinity
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      if (left <= node.length) { range.setStart(node, left); range.collapse(true); break }
+      left -= node.length
+    }
+    else if (node.localName === 'br') {
+      if (!left) { range.setStartBefore(node); range.collapse(true); break }
+      left--
+    }
+  }
+  const selection = getSelection()
+  selection.removeAllRanges()
+  selection.addRange(range)
+}
+// Same nodes: change only their text, so Vue keeps the nodes it rendered.
+function restoreHtml(host, html) {
+  const template = document.createElement('template')
+  template.innerHTML = html
+  const same = (a, b) => a.nodeName === b.nodeName && a.childNodes.length === b.childNodes.length && [...a.childNodes].every((child, i) => same(child, b.childNodes[i]))
+  const copy = (from, to) => {
+    if (from.nodeType === Node.TEXT_NODE) { if (to.data !== from.data) to.data = from.data }
+    else from.childNodes.forEach((child, i) => copy(child, to.childNodes[i]))
+  }
+  const { content } = template
+  if (content.childNodes.length === host.childNodes.length && [...content.childNodes].every((child, i) => same(child, host.childNodes[i])))
+    content.childNodes.forEach((child, i) => copy(child, host.childNodes[i]))
+  else host.replaceChildren(content)
+}
+// Cmd+Z / Shift+Cmd+Z. Steps run one at a time: a structural one waits for its re-render.
+function undo(redo) {
+  const no = slideNo
+  history.queue = history.queue.then(() => editors[no]?.restore(redo)).catch(() => { status.value = redo ? 'Cannot redo' : 'Cannot undo' })
+}
+async function restore(redo) {
+  if (!editing.value) return
+  const step = travel(history, redo)
+  if (!step) return
+  const to = JSON.parse(step.source)
+  const { field } = step
+  const host = field && (field.front
+    ? [...frontFields].find(([el, { key }]) => key === field.index && root.contains(el))?.[0]
+    : root.querySelector(`[data-inline-node="${field.index}"]`))
+  if (host) {
+    draft = to.body
+    front = to.front
+    restoreHtml(host, field.html)
+    editText(host)
+    placeCaret(host, field.caret)
+    fieldHtml = host.innerHTML
+    fieldCaret = field.caret
+    await flush()
+    return
+  }
+  root.querySelector('[data-inline-text]')?.blur()
+  select(null)
+  draft = to.body
+  front = to.front
+  const seen = mutations
+  await flush(true)
+  // Wait for the new render (here, or in the editor that replaces this one) before the next step.
+  for (let i = 0; i < 40; i++) {
+    const current = editors[slideNo]
+    if (current === api ? mutations > seen : current?.editing) break
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
 }
 const FORMAT = ['b', 'strong', 'i', 'em']
 const INLINE_TAGS = ['a', 'abbr', 'b', 'bdi', 'bdo', 'br', 'cite', 'code', 'data', 'del', 'dfn', 'em', 'i', 'ins', 'kbd', 'mark', 'q', 's', 'samp', 'small', 'span', 'strong', 'sub', 'sup', 'time', 'u', 'var', 'wbr']
@@ -174,6 +291,7 @@ function endText() {
   if (!field) return
   field.removeAttribute('contenteditable')
   field.removeAttribute('data-inline-text')
+  closeStep(history)
   flush()
 }
 function canEditText(el, node) {
@@ -219,14 +337,19 @@ function updateHover(e) {
   setHover(null)
 }
 function editText(el) {
-  if (el.matches(marker)) el = textHost(el)
-  if (el.isContentEditable || !el.matches(marker) || !canEditText(el, getNode(el))) return
+  if (el.isContentEditable) return
+  if (!frontFields.has(el)) {
+    if (el.matches(marker)) el = textHost(el)
+    if (el.isContentEditable || !el.matches(marker) || !canEditText(el, getNode(el))) return
+  }
   endText()
   const block = blockAt(el)
   if (block) block.draggable = false
   el.contentEditable = 'plaintext-only'
   el.dataset.inlineText = ''
   el.focus()
+  fieldHtml = el.innerHTML
+  fieldCaret = null
 }
 let dropBox, dropEdge
 function clearTarget() {
@@ -290,12 +413,25 @@ async function removeOrMove(target) {
     if (pos > end) pos -= end - n.start
     next = next.slice(0, pos) + text + next.slice(pos)
   }
+  record(history, { before: state(), after: state(next) })
   draft = next
   endDrag()
   select(null)
   await flush(true)
 }
+// Leaf elements outside the authored HTML that show a frontmatter text.
+function prepareFront() {
+  for (const el of frontFields.keys()) if (!root.contains(el)) frontFields.delete(el)
+  for (const el of root.querySelectorAll('*')) {
+    if (frontFields.has(el) || el.children.length || !el.textContent.trim() || el.closest(marker) || el.closest('svg')) continue
+    const field = matchKey(el.textContent, front)
+    if (!field) continue
+    frontFields.set(el, field)
+    el.setAttribute('data-inline-text-leaf', '')
+  }
+}
 function prepareBlocks() {
+  prepareFront()
   const nodes = elements(draft)
   for (const el of root.querySelectorAll(marker)) {
     el.toggleAttribute('data-inline-text-leaf', Boolean(canEditText(el, nodes[el.dataset.inlineNode])))
@@ -310,6 +446,7 @@ function disable() {
   observer.disconnect()
   setHover(null)
   for (const el of root.querySelectorAll('[data-inline-text-leaf]')) el.removeAttribute('data-inline-text-leaf')
+  frontFields.clear()
   editing.value = false
   root.removeAttribute('data-inline-editing')
   sessionStorage.removeItem('inline-edit:' + url)
@@ -325,22 +462,29 @@ function disable() {
 async function toggle() {
   if (editing.value) {
     await flush()
-    if (saved === draft) disable()
+    if (!dirty()) disable()
     return
   }
   const response = await fetch(url)
   if (!response.ok) { status.value = 'Cannot load slide'; return }
   const info = await response.json()
-  draft = saved = info.source.contentRaw
+  // Not source.contentRaw: Slidev leaves it as it was before the saves made while typing.
+  draft = saved = info.source.content.trim()
+  front = texts(info.frontmatter)
+  savedFront = { ...front }
+  syncHistory(history, state())
   const nodes = elements(draft)
   const mounted = [...root.querySelectorAll(marker)]
   // A component's root element has its own tag name.
   const wrong = mounted.find(el => { const n = nodes[el.dataset.inlineNode]; return !n || (!n.component && n.tag !== el.localName) })
-  if (!mounted.length || wrong) {
+  prepareFront()
+  if ((!mounted.length && !frontFields.size) || wrong) {
+    for (const el of frontFields.keys()) el.removeAttribute('data-inline-text-leaf')
+    frontFields.clear()
     // A mismatch means the page and the editor disagree on the source (stale page or cache).
     status.value = wrong
       ? `Page out of date (#${wrong.dataset.inlineNode}: ${wrong.localName} vs ${nodes[wrong.dataset.inlineNode]?.tag ?? 'none'}): reload`
-      : 'No matching authored HTML on this slide'
+      : 'No editable text on this slide'
     return
   }
   prepareBlocks()
@@ -357,6 +501,7 @@ onMounted(() => {
   slideNo = Number(root.dataset.slidevNo)
   // Presenter previews and overviews also mount slides: only the main view edits.
   if ($renderContext.value !== 'slide') return
+  history = historyFor(url)
   editors[slideNo] = api
   function on(type, fn) {
     root.addEventListener(type, e => { if (editing.value) fn(e) }, { signal: listeners.signal })
@@ -375,12 +520,19 @@ onMounted(() => {
   on('input', textInput)
   on('compositionend', textInput)
   on('beforeinput', e => {
+    // Undo from the browser's Edit menu.
+    if (['historyUndo', 'historyRedo'].includes(e.inputType)) {
+      e.preventDefault()
+      undo(e.inputType === 'historyRedo')
+      return
+    }
+    if (e.target.isContentEditable) fieldCaret = caretOffset(e.target)
     if (e.target.isContentEditable && ['insertParagraph', 'insertLineBreak'].includes(e.inputType)) {
       e.preventDefault()
       lineBreak(e.target)
     }
   })
-  observer = new MutationObserver(prepareBlocks)
+  observer = new MutationObserver(() => { mutations++; prepareBlocks() })
   if (sessionStorage.getItem('inline-edit:' + url)) toggle()
   on('focusout', e => {
     if (!e.target.isContentEditable) return
@@ -403,6 +555,17 @@ onMounted(() => {
       removeOrMove()
     }
   })
+  // On the window: after a delete or a drag, the focus is no longer in the slide.
+  window.addEventListener('keydown', e => {
+    if (!editing.value || slideNo !== currentSlideNo.value || e.altKey || !(e.metaKey || e.ctrlKey)) return
+    const key = e.key.toLowerCase()
+    if (key !== 'z' && !(key === 'y' && e.ctrlKey)) return
+    // Other fields (Slidev's side editor, notes) keep their own undo.
+    if (!root.contains(e.target) && (e.target.isContentEditable || e.target.closest?.('input, textarea, select'))) return
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    undo(key === 'y' || e.shiftKey)
+  }, { capture: true, signal: listeners.signal })
   on('click', e => {
     if (panel.value.contains(e.target)) return
     const block = blockAt(e.target)
