@@ -21,6 +21,10 @@ Edit text on the slide canvas and drag cards between CSS flex and grid container
 
 3. Restart the deck’s development server with `pnpm exec slidev slides.md`. Open the local URL it prints and click the pencil (**Edit slide**) in the bottom navigation bar; the check mark finishes editing. The editor appears in development mode only.
 
+## Tutorial
+
+The first time a deck with the addon opens, a short tutorial points at what to click: the pencil, a text, a block, and the check mark. It keeps the navigation bar visible meanwhile. Skip it with **Skip** or Escape, and open it again with **How to edit slides** (the question mark) in the navigation bar.
+
 ## Try it
 
 Paste this into the body of a slide. The addon detects literal HTML and the containers’ computed CSS automatically. Existing CSS classes work too.
