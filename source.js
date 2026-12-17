@@ -61,7 +61,7 @@ export function elements(source) {
   // A heading inside native HTML is not Markdown, so only headings outside it count.
   const html = result.filter(el => !el.component)
   const outside = h => !html.some(el => h.start > el.start && h.start < el.end)
-  return result.concat(headings(source).filter(outside), paragraphs(source)).sort((a, b) => a.start - b.start)
+  return result.concat(headings(source).filter(outside), paragraphs(source), listItems(source)).sort((a, b) => a.start - b.start)
 }
 
 // Lines outside code fences and HTML comments, with their offsets.
@@ -121,6 +121,27 @@ export function paragraphs(source) {
     if (!blank(all[i - 1]) || !blank(all[i + 1]) || markdownToHtml(text) === null) return
     const start = entry.start + entry.line.indexOf(text)
     found.push({ tag: 'p', start, end: start + text.length, markdown: true, inner: { start, end: start + text.length } })
+  })
+  return found
+}
+
+// One-line Markdown list items (`- text`, `1. text`) with the same syntax as paragraphs.
+// Only the text after the marker is edited: the transformer wraps it in an inline
+// <span>, so the list, its numbering and the blocks nested under an item stay Markdown.
+const listItem = /^([ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+)(.*?)[ \t]*$/
+// The next line must not continue the item's text (a lazy or indented continuation line).
+const endsItem = /^\s*($|[-+*][ \t]|\d{1,9}[.)][ \t]|`{3,}|~{3,})/
+export function listItems(source) {
+  const found = []
+  const raw = source.split('\n')
+  lines(source).forEach((entry, i) => {
+    const match = entry?.line.match(listItem)
+    if (!match) return
+    const text = match[2]
+    if (!text || unsupported.test(text.replace(BR, '')) || markdownToHtml(text) === null) return
+    if (raw[i + 1] !== undefined && !endsItem.test(raw[i + 1])) return
+    const start = entry.start + match[1].length
+    found.push({ tag: 'span', start, end: start + text.length, markdown: true, item: true, inner: { start, end: start + text.length } })
   })
   return found
 }

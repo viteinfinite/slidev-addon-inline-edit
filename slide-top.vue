@@ -98,12 +98,12 @@ function format(host, key) {
   host.normalize()
   host.dispatchEvent(new InputEvent('input', { bubbles: true }))
 }
-// Enter: a <br> in HTML and in Markdown paragraphs. Markdown titles stay on one line.
+// Enter: a <br> in HTML, Markdown paragraphs and list items. Markdown titles stay on one line.
 const CARET = '\u200b'
 function lineBreak(host) {
   const node = getNode(host)
   const selection = getSelection()
-  if (!node || (node.markdown && node.tag !== 'p') || !selection.rangeCount) return
+  if (!node || (node.markdown && /^h\d$/.test(node.tag)) || !selection.rangeCount) return
   const range = selection.getRangeAt(0)
   if (!host.contains(range.commonAncestorContainer)) return
   range.deleteContents()
